@@ -31,7 +31,10 @@ Requires macOS 13 Ventura or newer, on Apple Silicon or Intel.
 ### Features
 
 - Separate folders for personal and client work, and for video and photos (photo and client folders are optional)
+- Folder layouts, with a live preview: a folder per client (`Client Name / 26_12_11_Promo`), by year,
+  by year and month, or your own custom layout using tags like `{client}/{year}/{date}_{shoot}`
 - Choose your date style: `YY_MM_DD_ShootName`, `YYYY-MM-DD_ShootName`, …
+- Optional camera folder inside each shoot (e.g. `ZV-E1`)
 - Add to an existing shoot folder
 - Detects Sony and DJI cameras; works with most cards that use a `DCIM` folder
 - **Move** mode: deletes files from the card only after each copy has been verified

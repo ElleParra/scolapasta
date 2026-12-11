@@ -213,6 +213,7 @@ struct CardRow: View {
 
 final class ShootForm: ObservableObject {
     @Published var client = false
+    @Published var clientName = ""
     @Published var copyVideo = true
     @Published var copyPhoto = true
     @Published var folderText = ""
@@ -227,12 +228,29 @@ struct NewShootView: View {
 
     @StateObject private var form = ShootForm()
     @FocusState private var nameFocused: Bool
+    @FocusState private var clientFocused: Bool
 
     var useClient: Bool { model.settings.hasClientFolders && form.client }
+    var needsClientName: Bool { FolderLayout.uses(model.settings.layout(client: useClient), "{client}") }
 
     var plan: ShootPlan? {
-        model.makePlan(card: card, client: useClient, copyVideo: form.copyVideo, copyPhoto: form.copyPhoto,
+        model.makePlan(card: card, client: useClient, clientName: form.clientName,
+                       copyVideo: form.copyVideo, copyPhoto: form.copyPhoto,
                        folderText: form.folderText, date: form.date)
+    }
+
+    var clientSuggestions: [String] {
+        guard clientFocused else { return [] }
+        let t = form.clientName.trimmingCharacters(in: .whitespaces)
+        if model.existingClients.contains(t) { return [] }
+        let list = t.isEmpty ? model.existingClients
+            : model.existingClients.filter { $0.localizedCaseInsensitiveContains(t) }
+        return Array(list.prefix(5))
+    }
+
+    func refreshFolders() {
+        model.loadClients(client: useClient)
+        model.loadExisting(client: useClient, clientName: form.clientName, date: form.date)
     }
 
     var suggestions: [String] {
@@ -260,6 +278,25 @@ struct NewShootView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            }
+
+            if needsClientName {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Client").font(.caption.weight(.semibold))
+                    TextField("e.g. Nakama", text: $form.clientName)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($clientFocused)
+                    ForEach(clientSuggestions, id: \.self) { name in
+                        Button {
+                            form.clientName = name
+                            clientFocused = false
+                        } label: {
+                            Label(name, systemImage: "person.crop.square.fill").frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.callout)
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -313,6 +350,8 @@ struct NewShootView: View {
                                     .font(.system(.caption, design: .monospaced))
                             }
                         }
+                    } else if needsClientName && form.clientName.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Text("Type a client name.").font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("Tick Video or Photos to copy something.").font(.caption).foregroundStyle(.secondary)
                     }
@@ -357,7 +396,7 @@ struct NewShootView: View {
             form.date = card.earliestDate ?? Date()
             form.copyVideo = card.videoCount + card.audioCount > 0
             form.copyPhoto = card.photoCount > 0
-            model.loadExisting(client: useClient)
+            refreshFolders()
         }
         .alert("Delete the originals from \(card.name)?", isPresented: $form.confirmMove) {
             Button("Cancel", role: .cancel) {}
@@ -367,13 +406,26 @@ struct NewShootView: View {
         } message: {
             Text("\(plan?.items.count ?? 0) files will be copied and checked first. Only files whose copy matches will be deleted from the card. This can't be undone.")
         }
-        .onChange(of: form.client) { _ in
-            model.loadExisting(client: useClient)
+        .onChange(of: form.client) { _ in refreshFolders() }
+        .onChange(of: form.clientName) { _ in
+            model.loadExisting(client: useClient, clientName: form.clientName, date: form.date)
+        }
+        .onChange(of: form.date) { _ in
+            model.loadExisting(client: useClient, clientName: form.clientName, date: form.date)
         }
     }
 }
 
 // MARK: - Settings
+
+final class LayoutUI: ObservableObject {
+    @Published var personalCustom: Bool
+    @Published var clientCustom: Bool
+    init(_ s: OffloadSettings) {
+        personalCustom = !FolderLayout.personalPresets.contains(s.personalLayout)
+        clientCustom = !FolderLayout.clientPresets.contains(s.clientLayout)
+    }
+}
 
 final class LoginState: ObservableObject {
     @Published var enabled = SMAppService.mainApp.status == .enabled
@@ -382,6 +434,7 @@ final class LoginState: ObservableObject {
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var login = LoginState()
+    @StateObject private var layoutUI = LayoutUI(OffloadSettings.load())
 
     let dateFormats = ["yy_MM_dd", "yyyy_MM_dd", "yyyy-MM-dd", "yyMMdd"]
 
@@ -393,19 +446,26 @@ struct SettingsView: View {
                 Text("Settings").font(.headline)
             }
 
-            Text("Each shoot gets its own dated folder inside these, e.g. \(example(model.settings.dateFormat))_Napoli.")
+            Text("Choose where your footage goes, then how the folders inside are arranged.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             folderRow("Video folder", "Required", \.personalVideo, optional: false)
-            folderRow("Photo folder", "Optional · if empty, photos go in a Photos folder next to the video", \.personalPhoto, optional: true)
+            folderRow("Photo folder", "Optional · if empty, each shoot gets Video and Photos subfolders", \.personalPhoto, optional: true)
             folderRow("Client video folder", "Optional · adds a Personal / Client switch", \.clientVideo, optional: true)
             folderRow("Client photo folder", "Optional", \.clientPhoto, optional: true)
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Folder layout").font(.caption.weight(.semibold))
+                layoutRow(model.settings.hasClientFolders ? "Personal" : nil, \.personalLayout,
+                          presets: FolderLayout.personalPresets, client: false, custom: $layoutUI.personalCustom)
+                if model.settings.hasClientFolders {
+                    layoutRow("Client", \.clientLayout,
+                              presets: FolderLayout.clientPresets, client: true, custom: $layoutUI.clientCustom)
+                }
                 HStack {
-                    Text("Shoot folder name").font(.caption.weight(.semibold))
+                    Text("Date style").font(.caption)
                     Spacer()
                     Picker("", selection: $model.settings.dateFormat) {
                         ForEach(dateFormats, id: \.self) { f in
@@ -415,11 +475,8 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: 230)
                 }
-                Text("Example: \(example(model.settings.dateFormat))_Napoli · year, month, day, then the name you type")
-                    .font(.caption2).foregroundStyle(.secondary)
+                Toggle("Add a camera folder inside each shoot (e.g. ZV-E1)", isOn: $model.settings.cameraSubfolder)
             }
-
-            Toggle("Add a camera folder inside each shoot (e.g. ZV-E1)", isOn: $model.settings.cameraSubfolder)
             HStack {
                 Toggle("Save checksum log in each shoot folder", isOn: $model.settings.logInShootFolder)
                 Spacer()
@@ -447,6 +504,54 @@ struct SettingsView: View {
         }
         .font(.callout)
         .padding(14)
+    }
+
+    /// Full example path for a layout, including the Video/Photos and camera folders.
+    func fullExample(_ template: String, client: Bool) -> String {
+        var parts = [FolderLayout.example(template, dateFormat: model.settings.dateFormat, client: client)]
+        if model.settings.sharesFolder(client: client) { parts.append("Video") }
+        if model.settings.cameraSubfolder && !FolderLayout.uses(template, "{camera}") { parts.append("ZV-E1") }
+        return parts.joined(separator: " / ")
+    }
+
+    func layoutRow(_ title: String?, _ key: WritableKeyPath<OffloadSettings, String>,
+                   presets: [String], client: Bool, custom: Binding<Bool>) -> some View {
+        let current = model.settings[keyPath: key]
+        let selection = Binding<String>(
+            get: { custom.wrappedValue ? "custom" : current },
+            set: { value in
+                if value == "custom" {
+                    custom.wrappedValue = true
+                } else {
+                    custom.wrappedValue = false
+                    model.settings[keyPath: key] = value
+                }
+            })
+        let text = Binding<String>(
+            get: { model.settings[keyPath: key] },
+            set: { model.settings[keyPath: key] = $0 })
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                if let title { Text(title).font(.caption).frame(width: 56, alignment: .leading) }
+                Picker("", selection: selection) {
+                    ForEach(presets, id: \.self) { t in
+                        Text(FolderLayout.example(t, dateFormat: model.settings.dateFormat, client: client)).tag(t)
+                    }
+                    Divider()
+                    Text("Custom…").tag("custom")
+                }
+                .labelsHidden()
+            }
+            if custom.wrappedValue {
+                TextField("{client}/{date}_{shoot}", text: text)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
+                Text("Tags: \(FolderLayout.tagHelp) · use / for a subfolder")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Text("e.g. \(fullExample(current, client: client))")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        }
     }
 
     func folderRow(_ title: String, _ hint: String, _ key: WritableKeyPath<OffloadSettings, String>, optional: Bool) -> some View {

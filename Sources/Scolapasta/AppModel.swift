@@ -33,6 +33,7 @@ final class AppModel: ObservableObject {
     @Published var cards: [CameraCard] = []
     @Published var status: [URL: CardStatus] = [:]
     @Published var existingFolders: [String] = []
+    @Published var existingClients: [String] = []
     @Published var screen: Screen = .home
     @Published var settings: OffloadSettings = .load() {
         didSet { settings.save(); if oldValue.allFolders != settings.allFolders { rescanAll() } }
@@ -148,34 +149,57 @@ final class AppModel: ObservableObject {
 
     // MARK: Shoot folders
 
-    /// Existing shoot folders in the chosen destinations, newest first.
-    func loadExisting(client: Bool) {
+    func layoutValues(card: CameraCard?, clientName: String, shoot: String, date: Date) -> FolderLayout.Values {
+        FolderLayout.Values(client: Self.clean(clientName),
+                            shoot: Self.clean(shoot).replacingOccurrences(of: " ", with: "_"),
+                            date: date, dateFormat: settings.dateFormat,
+                            camera: card?.cameraName ?? "Camera")
+    }
+
+    /// Folder names that exist directly inside each destination folder for this kind of shoot.
+    private func subfolderNames(client: Bool, below parts: [String]) -> [String] {
         let fm = FileManager.default
         var names = Set<String>()
         for photo in [false, true] {
-            guard let root = settings.destination(client: client, photo: photo)?.root else { continue }
-            let items = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+            guard var dir = settings.destination(client: client, photo: photo)?.root else { continue }
+            for p in parts { dir.appendPathComponent(p) }
+            let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
             for u in items where (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 names.insert(u.lastPathComponent)
             }
         }
-        existingFolders = names.sorted { $0.localizedStandardCompare($1) == .orderedDescending }
+        return Array(names)
     }
 
-    /// An existing folder name is used as typed; anything else becomes <date>_<name>.
-    func folderName(for text: String, date: Date) -> String {
-        let typed = Self.clean(text)
-        if existingFolders.contains(typed) { return typed }
-        let f = DateFormatter()
-        f.dateFormat = settings.dateFormat
-        let d = f.string(from: date)
-        let s = typed.replacingOccurrences(of: " ", with: "_")
-        return s.isEmpty ? d : "\(d)_\(s)"
+    /// Existing shoot folders where this backup would go (depends on client and date), newest first.
+    func loadExisting(client: Bool, clientName: String, date: Date) {
+        let v = layoutValues(card: nil, clientName: clientName, shoot: "", date: date)
+        guard let parent = FolderLayout.parentComponents(settings.layout(client: client), v) else {
+            existingFolders = []
+            return
+        }
+        existingFolders = subfolderNames(client: client, below: parent)
+            .sorted { $0.localizedStandardCompare($1) == .orderedDescending }
     }
 
-    func makePlan(card: CameraCard, client: Bool, copyVideo: Bool, copyPhoto: Bool,
+    /// Existing client folders (when {client} is the first folder of the layout), A to Z.
+    func loadClients(client: Bool) {
+        let segs = FolderLayout.segments(settings.layout(client: client))
+        guard let first = segs.first, first.contains("{client}") else { existingClients = []; return }
+        existingClients = subfolderNames(client: client, below: [])
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func makePlan(card: CameraCard, client: Bool, clientName: String, copyVideo: Bool, copyPhoto: Bool,
                   folderText: String, date: Date) -> ShootPlan? {
-        let name = folderName(for: folderText, date: date)
+        let template = settings.layout(client: client)
+        if FolderLayout.uses(template, "{client}") && Self.clean(clientName).isEmpty { return nil }
+        let typed = Self.clean(folderText)
+        let v = layoutValues(card: card, clientName: clientName, shoot: typed, date: date)
+        let comps = FolderLayout.components(template, v, existingShoot: existingFolders.contains(typed) ? typed : nil)
+        guard !comps.isEmpty else { return nil }
+        let split = settings.sharesFolder(client: client)
+        let addCamera = settings.cameraSubfolder && !FolderLayout.uses(template, "{camera}")
         let fm = FileManager.default
         var groups: [PlanGroup] = []
 
@@ -187,28 +211,27 @@ final class AppModel: ObservableObject {
 
             guard let dest = settings.destination(client: client, photo: photo) else { continue }
             let root = dest.root
-            var shootFolder = root.appendingPathComponent(name)
-            if dest.inPhotosSubfolder { shootFolder.appendPathComponent("Photos") }
-            var dir = shootFolder
-            if settings.cameraSubfolder { dir.appendPathComponent(card.cameraName) }
+            var dir = comps.reduce(root) { $0.appendingPathComponent($1) }
+            if split { dir.appendPathComponent(photo ? "Photos" : "Video") }
+            if addCamera { dir.appendPathComponent(card.cameraName) }
 
             var used = Set<String>()
             var items: [CopyItem] = []
             for f in files {
-                var dest = dir.appendingPathComponent(f.name)
+                var target = dir.appendingPathComponent(f.name)
                 // Two card folders can hold the same name (100MSDCF/DSC00001, 101MSDCF/DSC00001).
-                if used.contains(dest.path.lowercased()) {
+                if used.contains(target.path.lowercased()) {
                     let parent = f.url.deletingLastPathComponent().lastPathComponent
-                    dest = dir.appendingPathComponent("\(f.url.deletingPathExtension().lastPathComponent)_\(parent).\(f.url.pathExtension)")
+                    target = dir.appendingPathComponent("\(f.url.deletingPathExtension().lastPathComponent)_\(parent).\(f.url.pathExtension)")
                 }
-                used.insert(dest.path.lowercased())
-                items.append(CopyItem(source: f.url, destination: dest, size: f.size, date: f.date))
+                used.insert(target.path.lowercased())
+                items.append(CopyItem(source: f.url, destination: target, size: f.size, date: f.date))
             }
-            groups.append(PlanGroup(label: photo ? "Photo" : "Video", root: root, folder: shootFolder,
+            groups.append(PlanGroup(label: photo ? "Photo" : "Video", root: root, folder: dir,
                                     items: items, mediaCount: mediaCount,
-                                    exists: fm.fileExists(atPath: shootFolder.path)))
+                                    exists: fm.fileExists(atPath: dir.path)))
         }
-        return groups.isEmpty ? nil : ShootPlan(folderName: name, groups: groups)
+        return groups.isEmpty ? nil : ShootPlan(folderName: comps.joined(separator: "/"), groups: groups)
     }
 
     // MARK: Copy

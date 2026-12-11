@@ -2,7 +2,7 @@ import Foundation
 
 /// User settings, saved in UserDefaults.
 /// Only the video folder is required. Photo and client folders are optional:
-/// - no photo folder: photos go into a "Photos" folder inside the shoot folder
+/// - no photo folder: each shoot gets "Video" and "Photos" subfolders
 /// - no client folders: the Personal / Client switch is hidden
 struct OffloadSettings: Codable, Equatable {
     var personalVideo: String = ""
@@ -14,6 +14,9 @@ struct OffloadSettings: Codable, Equatable {
     var dateFormat: String = "yy_MM_dd"
     /// Add a camera-model subfolder (e.g. ZV-E1) inside the shoot folder.
     var cameraSubfolder: Bool = false
+    /// Folder layouts inside the destination folders (see FolderLayout).
+    var personalLayout: String = "{date}_{shoot}"
+    var clientLayout: String = "{date}_{shoot}"
     /// Save the checksum log (.csv) inside each shoot folder instead of ~/Library/Logs/Scolapasta.
     var logInShootFolder: Bool = false
 
@@ -30,6 +33,8 @@ struct OffloadSettings: Codable, Equatable {
         dateFormat = try c.decodeIfPresent(String.self, forKey: .dateFormat) ?? d.dateFormat
         cameraSubfolder = try c.decodeIfPresent(Bool.self, forKey: .cameraSubfolder) ?? d.cameraSubfolder
         logInShootFolder = try c.decodeIfPresent(Bool.self, forKey: .logInShootFolder) ?? d.logInShootFolder
+        personalLayout = try c.decodeIfPresent(String.self, forKey: .personalLayout) ?? d.personalLayout
+        clientLayout = try c.decodeIfPresent(String.self, forKey: .clientLayout) ?? d.clientLayout
     }
 
     var isConfigured: Bool { !Self.trim(personalVideo).isEmpty }
@@ -45,6 +50,17 @@ struct OffloadSettings: Codable, Equatable {
             return (URL(fileURLWithPath: Self.trim(path), isDirectory: true), fallback)
         }
         return nil
+    }
+
+    func layout(client: Bool) -> String {
+        let t = client ? clientLayout : personalLayout
+        return FolderLayout.segments(t).isEmpty ? "{date}_{shoot}" : t
+    }
+
+    /// True when photos have no folder of their own and share the video folder:
+    /// each shoot then gets "Video" and "Photos" subfolders.
+    func sharesFolder(client: Bool) -> Bool {
+        destination(client: client, photo: true)?.inPhotosSubfolder ?? false
     }
 
     var allFolders: [URL] {

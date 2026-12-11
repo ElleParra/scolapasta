@@ -1,0 +1,29 @@
+# Build output
+build/
+.build/
+*.dmg
+*.o
+*.swiftmodule
+*.swiftdoc
+
+# Swift Package Manager / Xcode
+Package.resolved
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Local secrets and environment files
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision

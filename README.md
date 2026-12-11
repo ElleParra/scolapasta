@@ -54,6 +54,15 @@ cd scolapasta
 `build.sh` builds a universal app (Apple Silicon + Intel), installs it in `/Applications`, and creates
 `Scolapasta.dmg` on your Desktop.
 
+## Releasing (for the maintainer)
+
+```bash
+./release.sh 1.1
+```
+
+Builds the app, creates the `.dmg` and publishes a GitHub release with it attached.
+Needs the GitHub CLI (`gh`), signed in once with `gh auth login`. Release notes come from `release-notes/<version>.md`.
+
 ## Disclaimer
 
 Provided as is, without warranty. Always keep a second backup of footage that matters.
